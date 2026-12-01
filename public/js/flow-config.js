@@ -42,42 +42,50 @@ const FlowConfig = {
         suffix: '',
         exactModel: true,
         supportedRatios: ['portrait', 'landscape', 'square', 'four-three', 'three-four']
+      },
+      'gpt-image-2.6': {
+        label: 'gpt-image-2.6',
+        hint: 'OpenAI image API model',
+        prefix: 'gpt-image-2.6',
+        suffix: '',
+        exactModel: true,
+        supportedRatios: ['portrait', 'landscape', 'square', 'four-three', 'three-four']
       }
     }
   },
 
   video: {
     defaultRatio: 'landscape',
-    defaultTextModel: 'sdas-mj-minimax-h3-2k',
-    defaultFrameModel: 'sdas-mj-minimax-h3-2k',
-    defaultReferenceModel: 'sdas-mj-minimax-h3-2k',
+    defaultTextModel: 'minimax-h3',
+    defaultFrameModel: 'minimax-h3',
+    defaultReferenceModel: 'minimax-h3',
     textModels: {
-      'sdas-mj-minimax-h3-2k': {
-        label: 'Minimax H3 2K',
+      'minimax-h3': {
+        label: 'Minimax H3',
         hint: 'OpenAPI-compatible text-to-video generation',
         models: {
-          landscape: 'sdas-mj-minimax-h3-2k',
-          portrait: 'sdas-mj-minimax-h3-2k'
+          landscape: 'minimax-h3',
+          portrait: 'minimax-h3'
         }
       }
     },
     frameModels: {
-      'sdas-mj-minimax-h3-2k': {
-        label: 'Minimax H3 2K',
+      'minimax-h3': {
+        label: 'Minimax H3',
         hint: 'OpenAPI-compatible image-to-video generation',
         models: {
-          landscape: 'sdas-mj-minimax-h3-2k',
-          portrait: 'sdas-mj-minimax-h3-2k'
+          landscape: 'minimax-h3',
+          portrait: 'minimax-h3'
         }
       }
     },
     referenceModels: {
-      'sdas-mj-minimax-h3-2k': {
-        label: 'Minimax H3 2K',
+      'minimax-h3': {
+        label: 'Minimax H3',
         hint: 'OpenAPI-compatible reference-image video generation',
         models: {
-          landscape: 'sdas-mj-minimax-h3-2k',
-          portrait: 'sdas-mj-minimax-h3-2k'
+          landscape: 'minimax-h3',
+          portrait: 'minimax-h3'
         }
       }
     }

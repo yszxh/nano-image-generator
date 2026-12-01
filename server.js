@@ -72,16 +72,16 @@ const NANO_BANANA_IMAGE_MODELS = new Set([
 ]);
 const DEFAULT_VIDEO_MODELS = {
   text2video: {
-    landscape: 'sdas-mj-minimax-h3-2k',
-    portrait: 'sdas-mj-minimax-h3-2k'
+    landscape: 'minimax-h3',
+    portrait: 'minimax-h3'
   },
   frame2video: {
-    landscape: 'sdas-mj-minimax-h3-2k',
-    portrait: 'sdas-mj-minimax-h3-2k'
+    landscape: 'minimax-h3',
+    portrait: 'minimax-h3'
   },
   reference2video: {
-    landscape: 'sdas-mj-minimax-h3-2k',
-    portrait: 'sdas-mj-minimax-h3-2k'
+    landscape: 'minimax-h3',
+    portrait: 'minimax-h3'
   }
 };
 const RATIO_MAP = {
@@ -1013,7 +1013,7 @@ async function callGeminiGenerateContent({ contents, apiKey, model, aspectRatio,
 }
 
 function isOpenAiImageModel(model) {
-  return model === 'gpt-image-2' || model === 'gpt-image-2.5';
+  return model === 'gpt-image-2' || model === 'gpt-image-2.5' || model === 'gpt-image-2.6';
 }
 
 async function callOpenAiImageGenerate({ prompt, apiKey, model, size, quality, background, outputFormat }) {
