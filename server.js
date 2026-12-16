@@ -68,6 +68,7 @@ const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-image';
 const NANO_BANANA_IMAGE_MODELS = new Set([
   DEFAULT_IMAGE_MODEL,
   'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
   'gemini-3.1-flash-image-preview' // Preserve compatibility with existing API clients.
 ]);
 const DEFAULT_VIDEO_MODELS = {

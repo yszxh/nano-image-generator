@@ -27,6 +27,14 @@ const FlowConfig = {
         exactModel: true,
         supportedRatios: ['portrait', 'landscape', 'square', 'four-three', 'three-four']
       },
+      'gemini-nano-banana-3': {
+        label: 'gemini-nano-banana-3',
+        hint: 'Gemini image model with arbitrary ratio support',
+        prefix: 'gemini-nano-banana-3',
+        suffix: '',
+        exactModel: true,
+        supportedRatios: ['portrait', 'landscape', 'square', 'four-three', 'three-four']
+      },
       'gpt-image-2': {
         label: 'gpt-image-2',
         hint: 'OpenAI image API model',
