@@ -102,12 +102,21 @@ const OPENAI_IMAGE_SIZE_MAP = {
 
 const VIDEO_ASPECT_RATIO_MAP = {
   portrait: '9:16',
-  landscape: '16:9'
+  landscape: '16:9',
+  adaptive: 'adaptive',
+  '21:9': '21:9',
+  '16:9': '16:9',
+  '4:3': '4:3',
+  '1:1': '1:1',
+  '3:4': '3:4',
+  '9:16': '9:16'
 };
 const VIDEO_SIZE_MAP = {
   portrait: '720x1280',
   landscape: '1280x720'
 };
+const MINIMAX_VIDEO_RESOLUTIONS = new Set(['480p', '768P', '1080p', '2K']);
+const MINIMAX_VIDEO_RATIOS = new Set(['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16']);
 const VIDEO_TASK_CACHE_TTL_MS = 60 * 60 * 1000;
 const VIDEO_TASK_CACHE_MAX = 50;
 const VIDEO_POLL_INTERVAL_MS = 2000;
@@ -123,7 +132,11 @@ function cacheGeneratedVideoTask({ apiKey, taskId }) {
   }
 
   const cacheKey = uuidv4();
-  videoTaskCache.set(cacheKey, { apiKey, taskId, expiresAt: Date.now() + VIDEO_TASK_CACHE_TTL_MS });
+  videoTaskCache.set(cacheKey, {
+    apiKey,
+    taskId,
+    expiresAt: Date.now() + VIDEO_TASK_CACHE_TTL_MS
+  });
   return `/api/generated-video/${encodeURIComponent(cacheKey)}`;
 }
 
@@ -146,21 +159,17 @@ setInterval(() => {
   }
 }, VIDEO_TASK_CACHE_TTL_MS);
 
-function createVideoJob({ apiKey, taskId, prompt, model, task }) {
+function createVideoJob({ prompt, model }) {
   if (videoJobCache.size >= VIDEO_JOB_MAX) {
     videoJobCache.delete(videoJobCache.keys().next().value);
   }
 
   const jobId = uuidv4();
-  const status = getVideoTaskStatus(task) || 'queued';
-  const progress = Number.isFinite(Number(task?.progress)) ? Number(task.progress) : 0;
   const entry = {
-    apiKey,
-    taskId,
     prompt,
     model,
-    status,
-    progress: Math.max(0, Math.min(100, progress)),
+    status: 'queued',
+    progress: 0,
     createdAt: new Date().toISOString(),
     updatedAt: Date.now(),
     expiresAt: Date.now() + VIDEO_JOB_TTL_MS,
@@ -192,7 +201,7 @@ setInterval(() => {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 }
+  limits: { fileSize: 50 * 1024 * 1024 }
 });
 
 const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
@@ -275,6 +284,17 @@ function withResolvedApiKey(inputKey, req) {
   return headerKey || inputKey || process.env.FLOW2API_API_KEY || process.env.GEMINI_API_KEY || '';
 }
 
+function withResolvedVideoApiKey(inputKey, req) {
+  const headerKey = req?.headers?.['x-api-key'];
+  return headerKey
+    || inputKey
+    || process.env.FLOW2API_API_KEY
+    || process.env.MINIMAX_API_KEY
+    || process.env.METASO_API_KEY
+    || process.env.GEMINI_API_KEY
+    || '';
+}
+
 function getMimeType(filename = '') {
   const ext = path.extname(filename).toLowerCase();
   const mimeTypes = {
@@ -326,151 +346,6 @@ function sanitizeUrl(value) {
   }
 }
 
-function collectUrls(text) {
-  if (!text || typeof text !== 'string') {
-    return [];
-  }
-
-  const matches = text.match(/https?:\/\/[^\s"'\\)\]>]+/g) || [];
-  return matches
-    .map((match) => match.replace(/["'\\>\])]+$/g, ''))
-    .filter(Boolean);
-}
-
-function normalizeContent(content) {
-  if (!content) {
-    return { textParts: [], urls: [] };
-  }
-
-  if (typeof content === 'string') {
-    return { textParts: [content], urls: collectUrls(content) };
-  }
-
-  if (Array.isArray(content)) {
-    return content.reduce(
-      (acc, item) => {
-        const normalized = normalizeContent(item);
-        acc.textParts.push(...normalized.textParts);
-        acc.urls.push(...normalized.urls);
-        return acc;
-      },
-      { textParts: [], urls: [] }
-    );
-  }
-
-  if (typeof content === 'object') {
-    const textParts = [];
-    const urls = [];
-
-    if (typeof content.text === 'string') {
-      textParts.push(content.text);
-      urls.push(...collectUrls(content.text));
-    }
-
-    if (typeof content.content === 'string') {
-      textParts.push(content.content);
-      urls.push(...collectUrls(content.content));
-    }
-
-    if (typeof content.reasoning_content === 'string') {
-      textParts.push(content.reasoning_content);
-      urls.push(...collectUrls(content.reasoning_content));
-    }
-
-    const mediaUrl = sanitizeUrl(content?.image_url?.url || content?.video_url?.url || content?.url);
-    if (mediaUrl) {
-      urls.push(mediaUrl);
-    }
-
-    return { textParts, urls };
-  }
-
-  return { textParts: [], urls: [] };
-}
-
-function parseSSEStream(rawText) {
-  const contentParts = [];
-  const reasoningParts = [];
-  const urls = [];
-  const errors = [];
-
-  for (const rawLine of rawText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith('data:')) {
-      continue;
-    }
-
-    const payload = line.slice(5).trim();
-    if (!payload || payload === '[DONE]') {
-      continue;
-    }
-
-    try {
-      const parsed = JSON.parse(payload);
-      if (parsed.error) {
-        errors.push(typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error));
-        continue;
-      }
-
-      const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
-      for (const choice of choices) {
-        const chunks = [
-          choice?.delta?.content,
-          choice?.delta?.reasoning_content,
-          choice?.message?.content,
-          choice?.message?.reasoning_content
-        ];
-
-        for (const chunk of chunks) {
-          const normalized = normalizeContent(chunk);
-          if (chunk === choice?.delta?.reasoning_content || chunk === choice?.message?.reasoning_content) {
-            reasoningParts.push(...normalized.textParts);
-          } else {
-            contentParts.push(...normalized.textParts);
-          }
-          urls.push(...normalized.urls);
-        }
-
-        if (choice?.finish_reason === 'content_filter') {
-          errors.push('Flow2API rejected this request because it was filtered upstream.');
-        }
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  const reasoningText = reasoningParts.join(' ').trim();
-  const errorMessage = errors[0]
-    || (/(生成失败|违规|blocked|safety|forbidden|denied)/i.test(reasoningText) ? reasoningText : '');
-
-  return {
-    contentText: contentParts.join(' ').trim(),
-    reasoningText,
-    urls: [...new Set(urls)],
-    errorMessage
-  };
-}
-
-function pickMediaUrl(parsed, type) {
-  const extensions = type === 'video'
-    ? ['.mp4', '.webm', '.mov']
-    : ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
-  const keywords = type === 'video'
-    ? ['video', 'videofx']
-    : ['image', 'img', 'cdn', 'storage'];
-
-  const candidates = parsed.urls || [];
-  for (const url of candidates) {
-    const lower = url.toLowerCase();
-    if (extensions.some((ext) => lower.includes(ext)) || keywords.some((keyword) => lower.includes(keyword))) {
-      return url;
-    }
-  }
-
-  return candidates[0] || null;
-}
-
 async function safeReadErrorText(response) {
   try {
     const text = await response.text();
@@ -509,6 +384,16 @@ function parseUpstreamError(errorText) {
 function toDataUrlFromUpload(file) {
   const mimeType = file?.mimetype || getMimeType(file?.originalname || '');
   return `data:${mimeType};base64,${file.buffer.toString('base64')}`;
+}
+
+function isSupportedMinimaxMediaSource(value, mediaType) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return false;
+  }
+  const normalized = value.trim();
+  return normalized.startsWith(`data:${mediaType}/`)
+    || /^https?:\/\//i.test(normalized)
+    || /^mm_file:\/\//i.test(normalized);
 }
 
 function logRequestTelemetry({ requestId, route, model, status, code = 'ok', retryable = false, retryCount = 0, totalMs, extra = {} }) {
@@ -565,10 +450,6 @@ function isHtmlContentType(contentType) {
   return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
 }
 
-function isSseContentType(contentType) {
-  return contentType.includes('text/event-stream') || contentType.includes('text/plain');
-}
-
 function isExpectedMediaContentType(contentType, defaultContentType) {
   if (!contentType) return true;
   if (defaultContentType.startsWith('image/')) {
@@ -594,8 +475,116 @@ function resolveOpenAiImageSize(ratio) {
   return OPENAI_IMAGE_SIZE_MAP[ratio] || OPENAI_IMAGE_SIZE_MAP.square;
 }
 
-function resolveVideoAspectRatio(ratio) {
-  return VIDEO_ASPECT_RATIO_MAP[ratio] || VIDEO_ASPECT_RATIO_MAP.landscape;
+function parseStrictBoolean(value, fieldName, defaultValue) {
+  if (value === undefined || value === null || value === '') {
+    return defaultValue;
+  }
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') return true;
+    if (normalized === 'false') return false;
+  }
+  throw createAppError(`${fieldName} must be a boolean.`, {
+    status: 400,
+    code: 'invalid_video_boolean'
+  });
+}
+
+function normalizeVideoGenerationOptions(input = {}) {
+  const requestedResolution = typeof input.resolution === 'string'
+    ? input.resolution.trim()
+    : '';
+  const resolution = requestedResolution || '768P';
+  if (!MINIMAX_VIDEO_RESOLUTIONS.has(resolution)) {
+    throw createAppError('resolution must be one of 480p, 768P, 1080p, or 2K.', {
+      status: 400,
+      code: 'invalid_video_resolution'
+    });
+  }
+
+  const duration = Number(input.duration ?? 5);
+  if (!Number.isInteger(duration) || duration < 4 || duration > 30) {
+    throw createAppError('duration must be an integer between 4 and 30 seconds.', {
+      status: 400,
+      code: 'invalid_video_duration'
+    });
+  }
+  if (resolution === '2K' && duration > 15) {
+    throw createAppError('2K video duration must be between 4 and 15 seconds.', {
+      status: 400,
+      code: 'invalid_video_duration'
+    });
+  }
+
+  return {
+    resolution: input.resolution ? resolution : undefined,
+    duration: input.duration == null ? undefined : duration,
+    generate_audio: parseStrictBoolean(input.generateAudio ?? input.generate_audio, 'generate_audio', undefined),
+    context_ir_enabled: parseStrictBoolean(
+      input.contextIrEnabled ?? input.context_ir_enabled,
+      'context_ir_enabled',
+      undefined
+    )
+  };
+}
+
+function resolveMinimaxRatio(ratio) {
+  const resolved = VIDEO_ASPECT_RATIO_MAP[ratio] || ratio;
+  return MINIMAX_VIDEO_RATIOS.has(resolved) ? resolved : VIDEO_ASPECT_RATIO_MAP.landscape;
+}
+
+function resolveTextVideoRatio(ratio) {
+  const resolved = resolveMinimaxRatio(ratio);
+  return resolved === 'adaptive' ? 'landscape' : resolved;
+}
+
+function buildMinimaxVideoContent(prompt, {
+  startFrameBase64,
+  endFrameBase64,
+  referenceImages = [],
+  referenceVideoBase64,
+  referenceAudioBase64
+} = {}) {
+  const content = [{ type: 'text', text: ensurePrompt(prompt) }];
+  if (startFrameBase64) {
+    content.push({
+      type: 'image_url',
+      image_url: { url: startFrameBase64 },
+      role: 'first_frame'
+    });
+  }
+  if (endFrameBase64) {
+    content.push({
+      type: 'image_url',
+      image_url: { url: endFrameBase64 },
+      role: 'last_frame'
+    });
+  }
+  for (const referenceImage of referenceImages.filter(Boolean)) {
+    content.push({
+      type: 'image_url',
+      image_url: { url: referenceImage },
+      role: 'reference_image'
+    });
+  }
+  if (referenceVideoBase64) {
+    content.push({
+      type: 'video_url',
+      video_url: { url: referenceVideoBase64 },
+      role: 'reference_video'
+    });
+  }
+  if (referenceAudioBase64) {
+    content.push({
+      type: 'audio_url',
+      audio_url: { url: referenceAudioBase64 },
+      role: 'reference_audio'
+    });
+  }
+  return content;
 }
 
 function getFlow2ApiRestBaseUrl() {
@@ -1243,118 +1232,33 @@ async function callOpenAiImageEdit({ prompt, apiKey, model, size, quality, backg
   };
 }
 
-async function callFlow2Api({ messages, apiKey, model, type, parameters }) {
-  const resolvedApiKey = withResolvedApiKey(apiKey);
-  if (!resolvedApiKey) {
-    throw new Error('Missing Flow2API key.');
-  }
-
-  const payload = {
-    model,
-    stream: true,
-    messages
-  };
-
-  if (parameters && Object.keys(parameters).length > 0) {
-    payload.parameters = parameters;
-  }
-
-  let response;
-  const retryState = { attempts: 0 };
-  await withRetry(async () => {
-    const { controller, timeoutId } = createAbortController();
-    try {
-      response = await fetch(FLOW2API_BASE_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${resolvedApiKey}`
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-    } catch (error) {
-      clearAbortTimeout(timeoutId);
-      if (error.name === 'AbortError') {
-        throw new Error('Flow2API request timed out.');
-      }
-      throw new Error(`Flow2API request failed: ${error.message}`);
-    }
-    clearAbortTimeout(timeoutId);
-
-    if (!response.ok) {
-      const errorText = await safeReadErrorText(response);
-      const classified = classifyFlow2ApiError(response.status, model, errorText);
-      throw createAppError(classified.message, {
-        status: response.status,
-        code: classified.code,
-        retryable: classified.retryable,
-        details: { upstream: parseUpstreamError(errorText), retryCount: Math.max(0, retryState.attempts - 1) }
-      });
-    }
-  }, PROXY_MAX_RETRIES, retryState);
-
-  const responseContentType = getContentType(response);
-  if (isHtmlContentType(responseContentType)) {
-    const htmlText = await safeReadErrorText(response);
-    throw createAppError('Flow2API 返回了 HTML 页面而不是事件流，通常表示网关挑战页或前台页面被命中。', {
-      status: 502,
-      code: 'html_response_instead_of_sse',
-      retryable: true,
-      details: { snippet: htmlText, retryCount: Math.max(0, retryState.attempts - 1) }
-    });
-  }
-  if (!isSseContentType(responseContentType)) {
-    const bodyText = await safeReadErrorText(response);
-    throw createAppError(`Flow2API 返回了意外的内容类型：${responseContentType || 'unknown'}`, {
-      status: 502,
-      code: 'unexpected_content_type',
-      retryable: true,
-      details: { snippet: bodyText, retryCount: Math.max(0, retryState.attempts - 1) }
-    });
-  }
-
-  const rawText = await response.text();
-  const parsed = parseSSEStream(rawText);
-
-  if (parsed.errorMessage) {
-    throw createAppError(parsed.errorMessage, {
-      status: 502,
-      code: 'upstream_sse_error',
-      retryable: true,
-      details: { retryCount: Math.max(0, retryState.attempts - 1) }
-    });
-  }
-
-  const mediaUrl = pickMediaUrl(parsed, type);
-  if (!mediaUrl) {
-    throw createAppError(`Unable to extract ${type} URL from Flow2API response.`, {
-      status: 502,
-      code: 'media_url_missing',
-      retryable: true,
-      details: { retryCount: Math.max(0, retryState.attempts - 1) }
-    });
-  }
-
-  return {
-    mediaUrl,
-    rawText,
-    parsed,
-    retryCount: Math.max(0, retryState.attempts - 1)
-  };
-}
-
 function parseVideoTaskId(payload) {
-  const taskId = payload?.id || payload?.task_id || payload?.data?.id || payload?.data?.task_id;
-  return typeof taskId === 'string' && taskId.trim() ? taskId.trim() : '';
+  const taskId = payload?.id
+    || payload?.task_id
+    || payload?.data?.id
+    || payload?.data?.task_id
+    || payload?.task?.id
+    || payload?.task?.task_id
+    || payload?.data?.task?.id
+    || payload?.data?.task?.task_id;
+  return typeof taskId === 'string' ? taskId.trim() : '';
 }
 
 function getVideoTaskStatus(payload) {
-  return String(payload?.status || payload?.data?.status || '').trim().toLowerCase();
+  return String(
+    payload?.status
+    || payload?.data?.status
+    || payload?.task?.status
+    || payload?.data?.task?.status
+    || ''
+  ).trim().toLowerCase();
 }
 
 function getVideoTaskError(payload) {
-  const error = payload?.error || payload?.data?.error;
+  const error = payload?.error
+    || payload?.data?.error
+    || payload?.task?.error
+    || payload?.data?.task?.error;
   if (typeof error === 'string') return error;
   if (error?.message) return error.message;
   return '';
@@ -1388,7 +1292,8 @@ async function fetchOpenAiVideoTask(url, apiKey, model, timeoutMs) {
   try {
     const response = await fetch(url, {
       headers: { Authorization: 'Bearer ' + apiKey },
-      signal: controller.signal
+      signal: controller.signal,
+      redirect: 'error'
     });
     return await readOpenAiVideoJson(response, model);
   } catch (error) {
@@ -1401,38 +1306,74 @@ async function fetchOpenAiVideoTask(url, apiKey, model, timeoutMs) {
   }
 }
 
-async function createOpenAiVideoTask({ prompt, apiKey, model, ratio, imageSources = [] }) {
-  const resolvedApiKey = withResolvedApiKey(apiKey);
-  if (!resolvedApiKey) {
-    throw new Error('Missing Flow2API key.');
-  }
+function updateVideoJob(jobId, updates) {
+  const entry = getVideoJob(jobId);
+  if (!entry) return null;
+  Object.assign(entry, updates, { updatedAt: Date.now() });
+  return entry;
+}
 
+function completeVideoJob(jobId, task) {
+  const job = getVideoJob(jobId);
+  if (!job) return;
+  const videoUrl = cacheGeneratedVideoTask(task);
+  updateVideoJob(jobId, {
+    status: 'completed',
+    progress: 100,
+    result: {
+      success: true,
+      id: jobId,
+      prompt: job.prompt,
+      model: job.model,
+      videoUrl,
+      createdAt: job.createdAt
+    }
+  });
+}
+
+async function createOpenAiVideoTask({ prompt, apiKey, model, ratio, options, content }) {
   const formData = new FormData();
   formData.append('model', model);
   formData.append('prompt', prompt);
-  formData.append('size', VIDEO_SIZE_MAP[ratio] || VIDEO_SIZE_MAP.landscape);
+  const aspectRatio = resolveMinimaxRatio(ratio);
+  formData.append('size', VIDEO_SIZE_MAP[aspectRatio === '9:16' ? 'portrait' : 'landscape']);
+  if (!['9:16', '16:9'].includes(aspectRatio)) formData.append('ratio', aspectRatio);
 
-  const imageSource = imageSources.find(Boolean);
-  if (imageSource) {
+  const media = content.filter((item) => item.type !== 'text');
+  const firstImage = media.find((item) => item.type === 'image_url');
+  const imageSource = firstImage?.image_url.url;
+  if (imageSource?.startsWith('data:')) {
     const parsed = parseDataUrl(imageSource);
-    if (!parsed) {
+    if (!parsed?.mimeType.startsWith('image/') || !parsed.buffer.length) {
       throw createAppError('Video reference image is invalid.', { status: 400, code: 'invalid_reference_image' });
     }
     formData.append('input_reference', new Blob([parsed.buffer], { type: parsed.mimeType }), 'input-reference.png');
   }
 
-  const videoBaseUrl = getFlow2ApiRestBaseUrl() + '/videos';
-  const requestStartedAt = Date.now();
+  // The gateway's main-branch contract uses multipart. Additional H3 fields
+  // are sent alongside it only when requested; support depends on the gateway.
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) formData.append(key, String(value));
+  }
+  if (media.length > 1 || (media.length && (!firstImage || !imageSource.startsWith('data:')))) {
+    formData.append('content', JSON.stringify(content));
+  }
+
   const { controller, timeoutId } = createAbortController();
-  let createdTask;
   try {
-    const response = await fetch(videoBaseUrl, {
+    const response = await fetch(`${getFlow2ApiRestBaseUrl()}/videos`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + resolvedApiKey },
+      headers: { Authorization: `Bearer ${apiKey}` },
       body: formData,
-      signal: controller.signal
+      signal: controller.signal,
+      redirect: 'error'
     });
-    createdTask = await readOpenAiVideoJson(response, model);
+    const task = await readOpenAiVideoJson(response, model);
+    const taskId = parseVideoTaskId(task);
+    if (!taskId) {
+      throw createAppError('Video task endpoint did not return a task ID.', { status: 502, code: 'video_task_id_missing' });
+    }
+    return { task, taskId };
   } catch (error) {
     if (error.name === 'AbortError') {
       throw createAppError('Video task creation timed out.', { status: 504, code: 'video_task_timeout', retryable: true });
@@ -1441,158 +1382,53 @@ async function createOpenAiVideoTask({ prompt, apiKey, model, ratio, imageSource
   } finally {
     clearAbortTimeout(timeoutId);
   }
-
-  const taskId = parseVideoTaskId(createdTask);
-  if (!taskId) {
-    throw createAppError('Video task endpoint did not return a task ID.', {
-      status: 502,
-      code: 'video_task_id_missing',
-      retryable: true
-    });
-  }
-
-  return {
-    taskId,
-    task: createdTask,
-    apiKey: resolvedApiKey
-  };
 }
 
-function updateVideoJob(jobId, updates) {
-  const entry = getVideoJob(jobId);
-  if (!entry) return null;
-  Object.assign(entry, updates, { updatedAt: Date.now() });
-  return entry;
-}
-
-async function waitForOpenAiVideoTask({ jobId, taskId, apiKey, model, initialTask }) {
+async function waitForOpenAiVideoTask(jobId, { task, taskId, apiKey, model }) {
   const startedAt = Date.now();
-  const videoBaseUrl = getFlow2ApiRestBaseUrl() + '/videos';
-  let task = initialTask;
-
-  while (true) {
+  const queryUrl = `${getFlow2ApiRestBaseUrl()}/videos/${encodeURIComponent(taskId)}`;
+  while (getVideoJob(jobId)) {
     const status = getVideoTaskStatus(task);
-    const progressValue = Number(task?.progress ?? task?.data?.progress);
-    const progress = Number.isFinite(progressValue)
-      ? Math.max(0, Math.min(100, progressValue))
-      : 0;
-    updateVideoJob(jobId, { status: status || 'processing', progress });
-
     if (['completed', 'succeeded', 'success'].includes(status)) {
-      const videoUrl = cacheGeneratedVideoTask({ apiKey, taskId });
-      const job = getVideoJob(jobId);
-      if (job) {
-        updateVideoJob(jobId, {
-          status: 'completed',
-          progress: 100,
-          result: {
-            success: true,
-            id: jobId,
-            prompt: job.prompt,
-            model: job.model,
-            videoUrl,
-            createdAt: job.createdAt
-          }
-        });
-      }
-      return {
-        taskId,
-        videoUrl
-      };
+      completeVideoJob(jobId, { apiKey, taskId });
+      return;
     }
-    if (['failed', 'cancelled', 'canceled', 'error'].includes(status)) {
-      const error = createAppError(getVideoTaskError(task) || 'Upstream video task failed.', {
-        status: 502,
-        code: 'video_task_failed',
-        retryable: false
-      });
-      updateVideoJob(jobId, {
-        status: 'failed',
-        error: { message: error.message, code: error.code, status: error.status }
-      });
-      throw error;
+    if (['failed', 'cancelled', 'canceled', 'error', 'fail'].includes(status)) {
+      throw createAppError(getVideoTaskError(task) || 'Upstream video task failed.', { status: 502, code: 'video_task_failed' });
     }
-
+    const progress = Number(task?.task?.progress ?? task?.progress ?? task?.data?.progress);
+    updateVideoJob(jobId, {
+      status: status || 'processing',
+      progress: Number.isFinite(progress) ? Math.max(0, Math.min(99, progress)) : 0
+    });
     const remainingMs = VIDEO_JOB_TIMEOUT_MS - (Date.now() - startedAt);
     if (remainingMs <= VIDEO_POLL_INTERVAL_MS) {
-      const error = createAppError('Video generation timed out while the upstream task was still running.', {
-        status: 504,
-        code: 'video_generation_timeout',
-        retryable: true
-      });
-      updateVideoJob(jobId, {
-        status: 'failed',
-        error: { message: error.message, code: error.code, status: error.status }
-      });
-      throw error;
+      throw createAppError('Video generation timed out.', { status: 504, code: 'video_generation_timeout' });
     }
-
     await new Promise((resolve) => setTimeout(resolve, VIDEO_POLL_INTERVAL_MS));
-    task = await fetchOpenAiVideoTask(
-      videoBaseUrl + '/' + encodeURIComponent(taskId),
-      apiKey,
-      model,
-      Math.min(30000, remainingMs)
-    );
+    task = await fetchOpenAiVideoTask(queryUrl, apiKey, model, Math.min(30000, remainingMs - VIDEO_POLL_INTERVAL_MS));
   }
 }
 
-function runVideoJob(jobId, taskInfo) {
-  void waitForOpenAiVideoTask({
-    jobId,
-    taskId: taskInfo.taskId,
-    apiKey: taskInfo.apiKey,
-    model: taskInfo.model,
-    initialTask: taskInfo.task
-  }).catch((error) => {
-    console.error('Video background task failed:', error);
-    const job = getVideoJob(jobId);
-    if (job && job.status !== 'failed') {
-      updateVideoJob(jobId, {
-        status: 'failed',
-        error: {
-          message: error?.message || 'Video generation failed.',
-          code: error?.code || 'video_generation_failed',
-          status: error?.status || 502
-        }
-      });
-    }
+async function queueOpenAiVideoGenerate({ prompt, apiKey, model, ratio, videoOptions, content }) {
+  const { task, taskId } = await createOpenAiVideoTask({ prompt, apiKey, model, ratio, options: videoOptions, content });
+  const { jobId, entry } = createVideoJob({ prompt, model });
+  void waitForOpenAiVideoTask(jobId, { task, taskId, apiKey, model }).catch((error) => {
+    console.error('Flow2API video task failed:', error);
+    updateVideoJob(jobId, {
+      status: 'failed',
+      error: {
+        message: error.message || 'Video generation failed.',
+        code: error.code || 'video_generation_failed',
+        status: error.status || 502
+      }
+    });
   });
-}
-
-async function queueOpenAiVideoGenerate({ prompt, apiKey, model, ratio, imageSources = [] }) {
-  const taskInfo = await createOpenAiVideoTask({ prompt, apiKey, model, ratio, imageSources });
-  const { jobId, entry } = createVideoJob({
-    apiKey: taskInfo.apiKey,
-    taskId: taskInfo.taskId,
-    prompt,
-    model,
-    task: taskInfo.task
-  });
-  runVideoJob(jobId, { ...taskInfo, model });
-  return {
-    jobId,
-    status: entry.status,
-    progress: entry.progress,
-    createdAt: entry.createdAt
-  };
+  return { jobId, model, createdAt: entry.createdAt, status: entry.status, progress: entry.progress };
 }
 
 function ensurePrompt(prompt) {
   return typeof prompt === 'string' ? prompt.trim() : '';
-}
-
-function buildImageMessages(prompt, imageSources = []) {
-  const content = [{ type: 'text', text: prompt }];
-
-  for (const source of imageSources.filter(Boolean)) {
-    content.push({
-      type: 'image_url',
-      image_url: { url: source }
-    });
-  }
-
-  return [{ role: 'user', content }];
 }
 
 async function proxyMediaRequest(req, res, url, defaultContentType, fileName, depth = 0) {
@@ -1619,8 +1455,10 @@ async function proxyMediaRequest(req, res, url, defaultContentType, fileName, de
     return res.status(400).json({ error: 'Invalid media URL.' });
   }
 
+  const isImage = defaultContentType.startsWith('image/');
+
   // 图片代理内存缓存命中
-  if (!fileName) {
+  if (isImage) {
     const cached = imageCacheGet(sanitizedUrl);
     if (cached) {
       res.set('Content-Type', cached.contentType);
@@ -1726,7 +1564,7 @@ async function proxyMediaRequest(req, res, url, defaultContentType, fileName, de
   }
 
   // 图片代理：将响应 buffer 后写入缓存再发送
-  if (!fileName) {
+  if (isImage) {
     const contentType = upstream.headers.get('content-type') || defaultContentType;
     try {
       const bufferStartedAt = Date.now();
@@ -1883,9 +1721,14 @@ app.post('/api/generate-video', async (req, res) => {
   const startedAt = Date.now();
   try {
     const prompt = ensurePrompt(req.body.prompt);
-    const ratio = req.body.ratio === 'portrait' ? 'portrait' : 'landscape';
-    const model = req.body.model || DEFAULT_VIDEO_MODELS.text2video[ratio];
-    const apiKey = withResolvedApiKey(req.body.apiKey, req);
+    const ratio = req.body.ratio === 'portrait'
+      ? 'portrait'
+      : req.body.ratio === 'landscape'
+        ? 'landscape'
+        : resolveTextVideoRatio(req.body.ratio);
+    const model = req.body.model || DEFAULT_VIDEO_MODELS.text2video.landscape;
+    const apiKey = withResolvedVideoApiKey(req.body.apiKey, req);
+    const videoOptions = normalizeVideoGenerationOptions(req.body);
 
     if (!prompt) {
       return sendAppError(res, createAppError('Prompt is required.', { status: 400, code: 'prompt_required' }), 'Text-to-video failed.');
@@ -1895,14 +1738,21 @@ app.post('/api/generate-video', async (req, res) => {
       return sendAppError(res, createAppError('Flow2API key is required.', { status: 400, code: 'api_key_required' }), 'Text-to-video failed.');
     }
 
-    const result = await queueOpenAiVideoGenerate({ prompt, apiKey, model, ratio });
+    const result = await queueOpenAiVideoGenerate({
+      prompt,
+      apiKey,
+      model,
+      ratio,
+      videoOptions,
+      content: buildMinimaxVideoContent(prompt)
+    });
 
     res.status(202).json({
       success: true,
       id: result.jobId,
       jobId: result.jobId,
       prompt,
-      model,
+      model: result.model,
       status: result.status,
       progress: result.progress,
       videoUrl: null,
@@ -1924,9 +1774,14 @@ app.post('/api/generate-video-from-frames', upload.fields([
   const startedAt = Date.now();
   try {
     const prompt = ensurePrompt(req.body.prompt);
-    const ratio = req.body.ratio === 'portrait' ? 'portrait' : 'landscape';
-    const model = req.body.model || DEFAULT_VIDEO_MODELS.frame2video[ratio];
-    const apiKey = withResolvedApiKey(req.body.apiKey, req);
+    const ratio = req.body.ratio === 'portrait'
+      ? 'portrait'
+      : req.body.ratio === 'landscape'
+        ? 'landscape'
+        : resolveMinimaxRatio(req.body.ratio);
+    const model = req.body.model || DEFAULT_VIDEO_MODELS.frame2video.landscape;
+    const apiKey = withResolvedVideoApiKey(req.body.apiKey, req);
+    const videoOptions = normalizeVideoGenerationOptions(req.body);
     const startFrameBase64 = req.body.startFrameBase64 || (req.files?.startFrame?.[0] ? toDataUrlFromUpload(req.files.startFrame[0]) : null);
     const endFrameBase64 = req.body.endFrameBase64 || (req.files?.endFrame?.[0] ? toDataUrlFromUpload(req.files.endFrame[0]) : null);
 
@@ -1947,7 +1802,8 @@ app.post('/api/generate-video-from-frames', upload.fields([
       apiKey,
       model,
       ratio,
-      imageSources: [startFrameBase64, endFrameBase64]
+      videoOptions,
+      content: buildMinimaxVideoContent(prompt, { startFrameBase64, endFrameBase64 })
     });
 
     res.status(202).json({
@@ -1955,7 +1811,7 @@ app.post('/api/generate-video-from-frames', upload.fields([
       id: result.jobId,
       jobId: result.jobId,
       prompt,
-      model,
+      model: result.model,
       status: result.status,
       progress: result.progress,
       videoUrl: null,
@@ -1970,22 +1826,39 @@ app.post('/api/generate-video-from-frames', upload.fields([
 });
 
 app.post('/api/generate-video-from-references', upload.fields([
-  { name: 'referenceImages', maxCount: 3 }
+  { name: 'referenceImages', maxCount: 9 },
+  { name: 'referenceVideo', maxCount: 1 },
+  { name: 'referenceAudio', maxCount: 1 }
 ]), async (req, res) => {
   const requestId = uuidv4();
   const startedAt = Date.now();
   try {
     const prompt = ensurePrompt(req.body.prompt);
-    const ratio = req.body.ratio === 'portrait' ? 'portrait' : 'landscape';
-    const model = req.body.model || DEFAULT_VIDEO_MODELS.reference2video[ratio];
-    const apiKey = withResolvedApiKey(req.body.apiKey, req);
+    const ratio = req.body.ratio === 'portrait'
+      ? 'portrait'
+      : req.body.ratio === 'landscape'
+        ? 'landscape'
+        : resolveMinimaxRatio(req.body.ratio);
+    const model = req.body.model || DEFAULT_VIDEO_MODELS.reference2video.landscape;
+    const apiKey = withResolvedVideoApiKey(req.body.apiKey, req);
+    const videoOptions = normalizeVideoGenerationOptions(req.body);
     const referenceImages = parseMaybeJsonArray(req.body.referenceImagesBase64)
-      .filter((item) => typeof item === 'string' && item.startsWith('data:image/'))
-      .slice(0, 3);
+      .filter((item) => isSupportedMinimaxMediaSource(item, 'image'))
+      .slice(0, 9);
     for (const refImage of req.files?.referenceImages || []) {
-      if (referenceImages.length >= 3) break;
+      if (referenceImages.length >= 9) break;
       referenceImages.push(toDataUrlFromUpload(refImage));
     }
+    const referenceVideoBase64 = isSupportedMinimaxMediaSource(req.body.referenceVideoBase64, 'video')
+      ? req.body.referenceVideoBase64.trim()
+      : req.files?.referenceVideo?.[0]
+        ? toDataUrlFromUpload(req.files.referenceVideo[0])
+        : null;
+    const referenceAudioBase64 = isSupportedMinimaxMediaSource(req.body.referenceAudioBase64, 'audio')
+      ? req.body.referenceAudioBase64.trim()
+      : req.files?.referenceAudio?.[0]
+        ? toDataUrlFromUpload(req.files.referenceAudio[0])
+        : null;
 
     if (!prompt) {
       return sendAppError(res, createAppError('Prompt is required.', { status: 400, code: 'prompt_required' }), 'Reference-to-video failed.');
@@ -1995,8 +1868,8 @@ app.post('/api/generate-video-from-references', upload.fields([
       return sendAppError(res, createAppError('Flow2API key is required.', { status: 400, code: 'api_key_required' }), 'Reference-to-video failed.');
     }
 
-    if (referenceImages.length === 0) {
-      return sendAppError(res, createAppError('At least one reference image is required.', { status: 400, code: 'reference_images_required' }), 'Reference-to-video failed.');
+    if (referenceImages.length === 0 && !referenceVideoBase64 && !referenceAudioBase64) {
+      return sendAppError(res, createAppError('At least one reference image, video, or audio is required.', { status: 400, code: 'reference_media_required' }), 'Reference-to-video failed.');
     }
 
     const result = await queueOpenAiVideoGenerate({
@@ -2004,7 +1877,12 @@ app.post('/api/generate-video-from-references', upload.fields([
       apiKey,
       model,
       ratio,
-      imageSources: referenceImages
+      videoOptions,
+      content: buildMinimaxVideoContent(prompt, {
+        referenceImages,
+        referenceVideoBase64,
+        referenceAudioBase64
+      })
     });
 
     res.status(202).json({
@@ -2012,13 +1890,24 @@ app.post('/api/generate-video-from-references', upload.fields([
       id: result.jobId,
       jobId: result.jobId,
       prompt,
-      model,
+      model: result.model,
       status: result.status,
       progress: result.progress,
       videoUrl: null,
       createdAt: result.createdAt
     });
-    logRequestTelemetry({ requestId, route: '/api/generate-video-from-references', model, status: 202, totalMs: Date.now() - startedAt, extra: { referenceCount: referenceImages.length } });
+    logRequestTelemetry({
+      requestId,
+      route: '/api/generate-video-from-references',
+      model,
+      status: 202,
+      totalMs: Date.now() - startedAt,
+      extra: {
+        referenceImageCount: referenceImages.length,
+        hasReferenceVideo: Boolean(referenceVideoBase64),
+        hasReferenceAudio: Boolean(referenceAudioBase64)
+      }
+    });
   } catch (error) {
     console.error('Reference-to-video failed:', error);
     logRequestTelemetry({ requestId, route: '/api/generate-video-from-references', model: req.body.model || DEFAULT_VIDEO_MODELS.reference2video[req.body.ratio === 'portrait' ? 'portrait' : 'landscape'], status: error.status || 500, code: error.code || 'internal_error', retryable: Boolean(error.retryable), retryCount: error.details?.retryCount || 0, totalMs: Date.now() - startedAt });
@@ -2096,18 +1985,13 @@ app.get('/api/generated-video/:id', async (req, res) => {
     return res.status(404).json({ error: 'Generated video not found or expired.' });
   }
 
-  const contentUrl = getFlow2ApiRestBaseUrl() + '/videos/' + encodeURIComponent(cached.taskId) + '/content';
+  const contentUrl = `${getFlow2ApiRestBaseUrl()}/videos/${encodeURIComponent(cached.taskId)}/content`;
   const { controller, timeoutId } = createAbortController();
   let upstream;
   try {
-    const headers = { Authorization: 'Bearer ' + cached.apiKey };
-    if (req.headers.range) {
-      headers.Range = req.headers.range;
-    }
-    upstream = await fetch(contentUrl, {
-      headers,
-      signal: controller.signal
-    });
+    const headers = { Authorization: `Bearer ${cached.apiKey}` };
+    if (req.headers.range) headers.Range = req.headers.range;
+    upstream = await fetch(contentUrl, { headers, signal: controller.signal });
   } catch (error) {
     const message = error.name === 'AbortError' ? 'Generated video download timed out.' : 'Generated video download failed.';
     return res.status(502).json({ error: message });
@@ -2154,7 +2038,8 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    flow2apiBaseUrl: FLOW2API_BASE_URL
+    flow2apiBaseUrl: FLOW2API_BASE_URL,
+    videoApiUrl: `${getFlow2ApiRestBaseUrl()}/videos`
   });
 });
 
@@ -2181,6 +2066,6 @@ app.use((error, req, res, next) => {
 
 app.listen(PORT, () => {
   console.log(`NANO server listening on http://localhost:${PORT}`);
-  console.log(`Flow2API endpoint: ${FLOW2API_BASE_URL}`);
+  console.log(`Flow2API video endpoint: ${getFlow2ApiRestBaseUrl()}/videos`);
   console.log(`Server API key: ${withResolvedApiKey('') ? 'configured' : 'not configured'}`);
 });

@@ -180,21 +180,34 @@ const ImageAPI = {
     );
   },
 
-  async generateVideo(prompt, apiKey, ratio, model, onProgress) {
+  async generateVideo({ prompt, apiKey, ratio, model, resolution, duration, generateAudio, contextIrEnabled, onProgress }) {
     return this.requestVideoJob(
       '/api/generate-video',
-      { prompt, apiKey, ratio, model },
+      {
+        prompt,
+        apiKey,
+        ratio,
+        model,
+        resolution,
+        duration,
+        generate_audio: generateAudio,
+        context_ir_enabled: contextIrEnabled
+      },
       onProgress,
       ['请求已发送', '正在等待上游生成', '正在处理视频结果', '视频已就绪']
     );
   },
 
-  async generateVideoFromFrames({ prompt, apiKey, ratio, model, startFrameBase64, endFrameBase64, onProgress }) {
+  async generateVideoFromFrames({ prompt, apiKey, ratio, model, resolution, duration, generateAudio, contextIrEnabled, startFrameBase64, endFrameBase64, onProgress }) {
     const formData = new FormData();
     formData.append('prompt', prompt);
     formData.append('apiKey', apiKey);
     formData.append('ratio', ratio);
     formData.append('model', model);
+    formData.append('resolution', resolution);
+    formData.append('duration', String(duration));
+    formData.append('generate_audio', String(Boolean(generateAudio)));
+    formData.append('context_ir_enabled', String(Boolean(contextIrEnabled)));
     if (startFrameBase64) {
       formData.append('startFrame', await this.dataUrlToBlob(startFrameBase64), 'start-frame.png');
     }
@@ -209,14 +222,53 @@ const ImageAPI = {
     );
   },
 
-  async generateVideoFromReferences({ prompt, apiKey, ratio, model, referenceImagesBase64, onProgress }) {
+  async generateVideoFromReferences({
+    prompt,
+    apiKey,
+    ratio,
+    model,
+    resolution,
+    duration,
+    generateAudio,
+    contextIrEnabled,
+    referenceImagesBase64,
+    referenceVideoBase64,
+    referenceAudioBase64,
+    onProgress
+  }) {
     const formData = new FormData();
     formData.append('prompt', prompt);
     formData.append('apiKey', apiKey);
     formData.append('ratio', ratio);
     formData.append('model', model);
+    formData.append('resolution', resolution);
+    formData.append('duration', String(duration));
+    formData.append('generate_audio', String(Boolean(generateAudio)));
+    formData.append('context_ir_enabled', String(Boolean(contextIrEnabled)));
+    const remoteReferenceImages = [];
     for (const [index, image] of (referenceImagesBase64 || []).entries()) {
-      formData.append('referenceImages', await this.dataUrlToBlob(image), `reference-video-${index + 1}.png`);
+      if (/^data:/i.test(image)) {
+        formData.append('referenceImages', await this.dataUrlToBlob(image), `reference-video-${index + 1}.png`);
+      } else {
+        remoteReferenceImages.push(image);
+      }
+    }
+    if (remoteReferenceImages.length > 0) {
+      formData.append('referenceImagesBase64', JSON.stringify(remoteReferenceImages));
+    }
+    if (referenceVideoBase64) {
+      if (/^data:/i.test(referenceVideoBase64)) {
+        formData.append('referenceVideo', await this.dataUrlToBlob(referenceVideoBase64), 'reference-video.mp4');
+      } else {
+        formData.append('referenceVideoBase64', referenceVideoBase64);
+      }
+    }
+    if (referenceAudioBase64) {
+      if (/^data:/i.test(referenceAudioBase64)) {
+        formData.append('referenceAudio', await this.dataUrlToBlob(referenceAudioBase64), 'reference-audio.mp3');
+      } else {
+        formData.append('referenceAudioBase64', referenceAudioBase64);
+      }
     }
     return this.requestVideoJob(
       '/api/generate-video-from-references',

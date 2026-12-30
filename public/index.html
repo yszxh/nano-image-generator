@@ -189,6 +189,35 @@
                     </div>
                   </div>
                 </div>
+                <div class="form-group video-generation-options">
+                  <label>生成参数</label>
+                  <div class="video-option-grid">
+                    <div>
+                      <label for="videoResolutionSelect">分辨率</label>
+                      <select id="videoResolutionSelect" class="input" data-video-option="resolution">
+                        <option value="480p">480p</option>
+                        <option value="768P" selected>768P</option>
+                        <option value="1080p">1080p</option>
+                        <option value="2K">2K</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="videoDurationInput">时长（秒）</label>
+                      <input id="videoDurationInput" class="input" data-video-option="duration" type="number" min="4" max="30" step="1" value="5">
+                    </div>
+                  </div>
+                  <div class="video-toggle-list">
+                    <label class="video-toggle-control">
+                      <input id="videoAudioToggle" data-video-option="generateAudio" type="checkbox" checked>
+                      <span>生成有声视频</span>
+                    </label>
+                    <label class="video-toggle-control">
+                      <input id="videoPromptEnhanceToggle" data-video-option="contextIrEnabled" type="checkbox" checked>
+                      <span>启用提示词增强（Context IR）</span>
+                    </label>
+                  </div>
+                  <p class="input-hint" data-video-duration-hint>时长支持 4–30 秒；2K 分辨率最长 15 秒。</p>
+                </div>
                 <div class="form-group">
                   <label for="videoModelSelect">视频模型</label>
                   <select id="videoModelSelect" class="input"></select>
@@ -228,13 +257,42 @@
                     </div>
                   </div>
                 </div>
+                <div class="form-group video-generation-options">
+                  <label>生成参数</label>
+                  <div class="video-option-grid">
+                    <div>
+                      <label for="frameVideoResolutionSelect">分辨率</label>
+                      <select id="frameVideoResolutionSelect" class="input" data-video-option="resolution">
+                        <option value="480p">480p</option>
+                        <option value="768P" selected>768P</option>
+                        <option value="1080p">1080p</option>
+                        <option value="2K">2K</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="frameVideoDurationInput">时长（秒）</label>
+                      <input id="frameVideoDurationInput" class="input" data-video-option="duration" type="number" min="4" max="30" step="1" value="5">
+                    </div>
+                  </div>
+                  <div class="video-toggle-list">
+                    <label class="video-toggle-control">
+                      <input id="frameVideoAudioToggle" data-video-option="generateAudio" type="checkbox" checked>
+                      <span>生成有声视频</span>
+                    </label>
+                    <label class="video-toggle-control">
+                      <input id="frameVideoPromptEnhanceToggle" data-video-option="contextIrEnabled" type="checkbox" checked>
+                      <span>启用提示词增强（Context IR）</span>
+                    </label>
+                  </div>
+                  <p class="input-hint" data-video-duration-hint>时长支持 4–30 秒；2K 分辨率最长 15 秒。</p>
+                </div>
 
                 <div class="form-group">
                   <label>图生视频模式</label>
                   <div class="video-mode-selector" id="videoModeSelector">
                     <button class="video-mode-card active" data-mode="single"><strong>单帧</strong><span>1 张图生成动态视频</span></button>
                     <button class="video-mode-card" data-mode="transition"><strong>首尾帧</strong><span>2 张图生成过渡视频</span></button>
-                    <button class="video-mode-card" data-mode="reference"><strong>多参考图</strong><span>最多 3 张图生成 R2V 视频</span></button>
+                    <button class="video-mode-card" data-mode="reference"><strong>多模态参考</strong><span>图片 + 视频 + 音频组合生成</span></button>
                   </div>
                 </div>
                 <div class="form-group">
@@ -284,15 +342,38 @@
 
                   <div class="video-subpanel" data-panel="reference">
                     <div class="form-group">
-                      <label>参考图 <span class="required">*</span></label>
-                      <div class="reference-images-container reference-video-container">
-                        <div class="upload-zone upload-zone-small" id="videoReferenceZone">
-                          <div class="upload-placeholder"><span class="upload-icon">+</span><p>添加参考图</p></div>
-                          <input type="file" id="videoReferenceInput" accept="image/*" multiple hidden>
+                      <label>多模态参考 <span class="required">*</span></label>
+                      <div class="multimodal-reference-grid">
+                        <div class="multimodal-reference-group">
+                          <span class="multimodal-reference-label">参考图片（最多 9 张）</span>
+                          <div class="reference-images-container reference-video-container">
+                            <div class="upload-zone upload-zone-small" id="videoReferenceZone">
+                              <div class="upload-placeholder"><span class="upload-icon">+</span><p>添加图片</p></div>
+                              <input type="file" id="videoReferenceInput" accept="image/*" multiple hidden>
+                            </div>
+                            <div class="reference-previews" id="videoReferencePreviews"></div>
+                          </div>
                         </div>
-                        <div class="reference-previews" id="videoReferencePreviews"></div>
+                        <div class="multimodal-reference-group">
+                          <span class="multimodal-reference-label">参考视频（可选）</span>
+                          <div class="frame-upload-zone multimodal-media-zone" id="videoReferenceVideoZone">
+                            <div class="upload-placeholder"><span class="upload-icon">▶</span><p class="frame-label">添加视频</p><p class="frame-hint">MP4 / MOV</p></div>
+                            <video class="reference-media-preview hidden" id="videoReferenceVideoPreview" controls muted playsinline preload="metadata"></video>
+                            <button class="btn-remove hidden" id="removeVideoReferenceVideo">×</button>
+                            <input type="file" id="videoReferenceVideoInput" accept="video/*" hidden>
+                          </div>
+                        </div>
+                        <div class="multimodal-reference-group">
+                          <span class="multimodal-reference-label">参考音频（可选）</span>
+                          <div class="frame-upload-zone multimodal-media-zone" id="videoReferenceAudioZone">
+                            <div class="upload-placeholder"><span class="upload-icon">♫</span><p class="frame-label">添加音频</p><p class="frame-hint">MP3 / WAV</p></div>
+                            <audio class="reference-audio-preview hidden" id="videoReferenceAudioPreview" controls preload="metadata"></audio>
+                            <button class="btn-remove hidden" id="removeVideoReferenceAudio">×</button>
+                            <input type="file" id="videoReferenceAudioInput" accept="audio/*" hidden>
+                          </div>
+                        </div>
                       </div>
-                      <p class="input-hint">R2V 当前最多支持 3 张参考图。</p>
+                      <p class="input-hint">提示词中可使用“图片1 / 视频1 / 音频1”指定对应素材；图片、视频、音频可组合使用。</p>
                     </div>
                   </div>
                 </div>

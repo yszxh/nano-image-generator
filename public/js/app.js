@@ -16,10 +16,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     frameVideoModel: localStorage.getItem('nano_frame_video_model') || FlowConfig.video.defaultFrameModel,
     referenceVideoModel: localStorage.getItem('nano_reference_video_model') || FlowConfig.video.defaultReferenceModel,
     videoInputMode: localStorage.getItem('nano_video_input_mode') || 'single',
+    videoResolution: localStorage.getItem('nano_video_resolution') || '768P',
+    videoDuration: Number(localStorage.getItem('nano_video_duration') || 5),
+    videoGenerateAudio: localStorage.getItem('nano_video_generate_audio') !== 'false',
+    videoContextIrEnabled: localStorage.getItem('nano_video_context_ir_enabled') !== 'false',
     startFrame: null,
     transitionStartFrame: null,
     endFrame: null,
     videoReferenceImages: [],
+    videoReferenceVideo: null,
+    videoReferenceAudio: null,
     lastGeneratedVideo: null,
     lastVideoBlobUrl: null,
     modalImageItem: null,
@@ -333,6 +339,72 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  function syncVideoOptionControls() {
+    document.querySelectorAll('[data-video-option="resolution"]').forEach((control) => {
+      control.value = state.videoResolution;
+    });
+    document.querySelectorAll('[data-video-option="duration"]').forEach((control) => {
+      control.value = state.videoDuration;
+    });
+    document.querySelectorAll('[data-video-option="generateAudio"]').forEach((control) => {
+      control.checked = state.videoGenerateAudio;
+    });
+    document.querySelectorAll('[data-video-option="contextIrEnabled"]').forEach((control) => {
+      control.checked = state.videoContextIrEnabled;
+    });
+    updateVideoDurationLimit();
+  }
+
+  function updateVideoDurationLimit() {
+    const maxDuration = state.videoResolution === '2K' ? 15 : 30;
+    if (!Number.isInteger(state.videoDuration) || state.videoDuration < 4) {
+      state.videoDuration = 5;
+    }
+    if (state.videoDuration > maxDuration) {
+      state.videoDuration = maxDuration;
+    }
+    localStorage.setItem('nano_video_duration', String(state.videoDuration));
+    document.querySelectorAll('[data-video-option="duration"]').forEach((control) => {
+      control.max = String(maxDuration);
+      control.value = state.videoDuration;
+    });
+    document.querySelectorAll('[data-video-duration-hint]').forEach((hint) => {
+      hint.textContent = state.videoResolution === '2K'
+        ? '当前为 2K：时长支持 4–15 秒。'
+        : '时长支持 4–30 秒；2K 分辨率最长 15 秒。';
+    });
+  }
+
+  function getVideoGenerationOptions() {
+    const activePanel = document.getElementById(`${state.currentTab}Panel`);
+    const resolutionControl = activePanel?.querySelector('[data-video-option="resolution"]');
+    const durationControl = activePanel?.querySelector('[data-video-option="duration"]');
+    const audioControl = activePanel?.querySelector('[data-video-option="generateAudio"]');
+    const contextIrControl = activePanel?.querySelector('[data-video-option="contextIrEnabled"]');
+    if (resolutionControl?.value) {
+      state.videoResolution = resolutionControl.value;
+    }
+    if (durationControl?.value) {
+      const duration = Number(durationControl.value);
+      if (Number.isInteger(duration)) {
+        state.videoDuration = duration;
+      }
+    }
+    if (audioControl) {
+      state.videoGenerateAudio = audioControl.checked;
+    }
+    if (contextIrControl) {
+      state.videoContextIrEnabled = contextIrControl.checked;
+    }
+    updateVideoDurationLimit();
+    return {
+      resolution: state.videoResolution,
+      duration: state.videoDuration,
+      generateAudio: state.videoGenerateAudio,
+      contextIrEnabled: state.videoContextIrEnabled
+    };
+  }
+
   function initImageControls() {
     syncRatioCards('.ratio-card', state.ratio);
     document.getElementById('gptImageQualitySelect').value = state.gptImageQuality;
@@ -370,6 +442,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   function initVideoControls() {
     syncRatioCards('.text-video-ratio .video-ratio-card', state.videoRatio);
     syncRatioCards('.frame-video-ratio .video-ratio-card', state.videoRatio);
+    if (!['480p', '768P', '1080p', '2K'].includes(state.videoResolution)) {
+      state.videoResolution = '768P';
+    }
+    syncVideoOptionControls();
     document.querySelectorAll('.video-ratio-card').forEach((card) => {
       card.addEventListener('click', () => {
         state.videoRatio = card.dataset.ratio;
@@ -377,6 +453,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         syncRatioCards('.text-video-ratio .video-ratio-card', state.videoRatio);
         syncRatioCards('.frame-video-ratio .video-ratio-card', state.videoRatio);
         refreshVideoModelSelectors();
+      });
+    });
+    document.querySelectorAll('[data-video-option="resolution"]').forEach((control) => {
+      control.addEventListener('change', (event) => {
+        state.videoResolution = event.target.value;
+        localStorage.setItem('nano_video_resolution', state.videoResolution);
+        updateVideoDurationLimit();
+        syncVideoOptionControls();
+      });
+    });
+    document.querySelectorAll('[data-video-option="duration"]').forEach((control) => {
+      control.addEventListener('change', (event) => {
+        const value = Number(event.target.value);
+        state.videoDuration = Number.isInteger(value) ? value : 5;
+        updateVideoDurationLimit();
+        syncVideoOptionControls();
+      });
+    });
+    document.querySelectorAll('[data-video-option="generateAudio"]').forEach((control) => {
+      control.addEventListener('change', (event) => {
+        state.videoGenerateAudio = event.target.checked;
+        localStorage.setItem('nano_video_generate_audio', String(state.videoGenerateAudio));
+        syncVideoOptionControls();
+      });
+    });
+    document.querySelectorAll('[data-video-option="contextIrEnabled"]').forEach((control) => {
+      control.addEventListener('change', (event) => {
+        state.videoContextIrEnabled = event.target.checked;
+        localStorage.setItem('nano_video_context_ir_enabled', String(state.videoContextIrEnabled));
+        syncVideoOptionControls();
       });
     });
     document.getElementById('videoModelSelect').addEventListener('change', (event) => {
@@ -450,6 +556,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (input) input.value = '';
   }
 
+  function setMediaPreview(base64, previewId, zoneId, removeId, stateKey) {
+    state[stateKey] = base64;
+    const preview = document.getElementById(previewId);
+    preview.src = base64;
+    preview.classList.remove('hidden');
+    if (typeof preview.load === 'function') {
+      preview.load();
+    }
+    document.getElementById(zoneId).querySelector('.upload-placeholder').classList.add('hidden');
+    document.getElementById(removeId).classList.remove('hidden');
+  }
+
+  function clearMediaPreview(previewId, zoneId, removeId, stateKey, inputId) {
+    state[stateKey] = null;
+    const preview = document.getElementById(previewId);
+    preview.pause?.();
+    preview.removeAttribute('src');
+    preview.load?.();
+    preview.classList.add('hidden');
+    document.getElementById(zoneId).querySelector('.upload-placeholder').classList.remove('hidden');
+    document.getElementById(removeId).classList.add('hidden');
+    const input = document.getElementById(inputId);
+    if (input) input.value = '';
+  }
+
   function getImageSource(item) {
     return item?.imageUrl || item?.imageBase64 || '';
   }
@@ -498,7 +629,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  function setupDropZone(zone, input, onFiles) {
+  function setupDropZone(zone, input, onFiles, acceptedMimePrefix = 'image/', allowHistoryImage = true) {
     zone.addEventListener('click', () => input.click());
     input.addEventListener('change', (event) => {
       const files = Array.from(event.target.files || []);
@@ -512,7 +643,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     zone.addEventListener('drop', (event) => {
       event.preventDefault();
       zone.classList.remove('dragover');
-      const historyId = event.dataTransfer.getData('application/x-history-image');
+      const historyId = allowHistoryImage
+        ? event.dataTransfer.getData('application/x-history-image')
+        : '';
       if (historyId) {
         const item = HistoryManager.getById(historyId);
         const imageSource = getImageSource(item);
@@ -521,7 +654,8 @@ document.addEventListener('DOMContentLoaded', async () => {
           return;
         }
       }
-      const files = Array.from(event.dataTransfer.files || []).filter((file) => file.type.startsWith('image/'));
+      const files = Array.from(event.dataTransfer.files || [])
+        .filter((file) => file.type.startsWith(acceptedMimePrefix));
       if (files.length > 0) onFiles(files);
     });
   }
@@ -599,14 +733,66 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     setupDropZone(document.getElementById('videoReferenceZone'), document.getElementById('videoReferenceInput'), async (items) => {
       for (const item of items) {
-        if (state.videoReferenceImages.length >= 3) {
-          UI.showToast('R2V 最多支持 3 张参考图。', 'warning');
+        if (state.videoReferenceImages.length >= 9) {
+          UI.showToast('多模态参考最多支持 9 张参考图。', 'warning');
           break;
         }
         state.videoReferenceImages.push(await fileOrHistoryToBase64(item));
       }
       refreshVideoReferencePreviews();
     });
+    document.getElementById('removeVideoReferenceVideo').addEventListener('click', (event) => {
+      event.stopPropagation();
+      clearMediaPreview(
+        'videoReferenceVideoPreview',
+        'videoReferenceVideoZone',
+        'removeVideoReferenceVideo',
+        'videoReferenceVideo',
+        'videoReferenceVideoInput'
+      );
+    });
+    setupDropZone(
+      document.getElementById('videoReferenceVideoZone'),
+      document.getElementById('videoReferenceVideoInput'),
+      async (items) => {
+        const base64 = await fileOrHistoryToBase64(items[0]);
+        setMediaPreview(
+          base64,
+          'videoReferenceVideoPreview',
+          'videoReferenceVideoZone',
+          'removeVideoReferenceVideo',
+          'videoReferenceVideo'
+        );
+      },
+      'video/',
+      false
+    );
+    document.getElementById('removeVideoReferenceAudio').addEventListener('click', (event) => {
+      event.stopPropagation();
+      clearMediaPreview(
+        'videoReferenceAudioPreview',
+        'videoReferenceAudioZone',
+        'removeVideoReferenceAudio',
+        'videoReferenceAudio',
+        'videoReferenceAudioInput'
+      );
+    });
+    setupDropZone(
+      document.getElementById('videoReferenceAudioZone'),
+      document.getElementById('videoReferenceAudioInput'),
+      async (items) => {
+        const base64 = await fileOrHistoryToBase64(items[0]);
+        setMediaPreview(
+          base64,
+          'videoReferenceAudioPreview',
+          'videoReferenceAudioZone',
+          'removeVideoReferenceAudio',
+          'videoReferenceAudio'
+        );
+      },
+      'audio/',
+      false
+    );
   }
 
   function getSkeletonClass() {
@@ -916,9 +1102,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     await TaskManager.runTask({ type: 'text2video', prompt }, async (task) => {
       UI.setLoading('generateVideoBtn', true);
       try {
-        const result = await ImageAPI.generateVideo(prompt, state.apiKey, state.videoRatio, getTextVideoModel(), (progress) => {
+        const result = await ImageAPI.generateVideo({
+          prompt,
+          apiKey: state.apiKey,
+          ratio: state.videoRatio,
+          model: getTextVideoModel(),
+          ...getVideoGenerationOptions(),
+          onProgress: (progress) => {
           updateProgress(progress);
           TaskManager.updateTask(task.id, { progress: progress.percent || 0 });
+          }
         });
         TaskManager.updateTask(task.id, { status: 'completed', result });
         consumeVideoResult(result, 'video');
@@ -948,15 +1141,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       try {
         let result;
         if (state.videoInputMode === 'reference') {
-          if (state.videoReferenceImages.length === 0) {
-            throw new Error('请至少上传 1 张参考图。');
+          if (
+            state.videoReferenceImages.length === 0
+            && !state.videoReferenceVideo
+            && !state.videoReferenceAudio
+          ) {
+            throw new Error('请至少上传 1 张参考图、参考视频或参考音频。');
           }
           result = await ImageAPI.generateVideoFromReferences({
             prompt,
             apiKey: state.apiKey,
             ratio: state.videoRatio,
             model: getReferenceVideoModel(),
+            ...getVideoGenerationOptions(),
             referenceImagesBase64: state.videoReferenceImages,
+            referenceVideoBase64: state.videoReferenceVideo,
+            referenceAudioBase64: state.videoReferenceAudio,
             onProgress: (progress) => {
               updateProgress(progress);
               TaskManager.updateTask(task.id, { progress: progress.percent || 0 });
@@ -972,6 +1172,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             apiKey: state.apiKey,
             ratio: state.videoRatio,
             model: getFrameVideoModel(),
+            ...getVideoGenerationOptions(),
             startFrameBase64,
             endFrameBase64: state.videoInputMode === 'transition' ? state.endFrame : null,
             onProgress: (progress) => {

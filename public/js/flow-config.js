@@ -69,8 +69,8 @@ const FlowConfig = {
     defaultReferenceModel: 'minimax-h3',
     textModels: {
       'minimax-h3': {
-        label: 'Minimax H3',
-        hint: 'OpenAPI-compatible text-to-video generation',
+        label: 'MiniMax-H3',
+        hint: 'MiniMax H3 文生视频',
         models: {
           landscape: 'minimax-h3',
           portrait: 'minimax-h3'
@@ -79,8 +79,8 @@ const FlowConfig = {
     },
     frameModels: {
       'minimax-h3': {
-        label: 'Minimax H3',
-        hint: 'OpenAPI-compatible image-to-video generation',
+        label: 'MiniMax-H3',
+        hint: 'MiniMax H3 图生视频',
         models: {
           landscape: 'minimax-h3',
           portrait: 'minimax-h3'
@@ -89,8 +89,8 @@ const FlowConfig = {
     },
     referenceModels: {
       'minimax-h3': {
-        label: 'Minimax H3',
-        hint: 'OpenAPI-compatible reference-image video generation',
+        label: 'MiniMax-H3',
+        hint: 'MiniMax H3 参考图生视频',
         models: {
           landscape: 'minimax-h3',
           portrait: 'minimax-h3'
